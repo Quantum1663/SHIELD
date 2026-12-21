@@ -3012,6 +3012,8 @@ class _BottomSheetAction extends StatelessWidget {
   }
 }
 
+// Kept for the upcoming shortcut help entry point; not wired into the UI yet.
+// ignore: unused_element
 void _showShortcutCheatSheet(BuildContext context) {
   showModalBottomSheet<void>(
     context: context,
