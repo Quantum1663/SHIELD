@@ -20,7 +20,7 @@ SHIELD is designed around a few core use cases:
 - Central Safety Button with tap, double-tap, and hold flows
 - `Full Panic` emergency path
 - `Alert Family` discreet help path
-- `Get Home Safe` timer with trip details, backed by a native Android alarm so a missed arrival still escalates if the app is closed
+- `Get Home Safe` timer with trip details. If you miss your arrival time while the app is closed, a native Android alarm receiver texts your Alert Family circle directly from the app's SQLite data
 - Live location texts during Get Home Safe (every 5, 10 or 15 minutes) with your coordinates, a maps link and ETA
 - Journey updates such as `Running Late`, `Route Update`, and `Changed Vehicle`
 - Trusted contacts with priority and preferred-caller roles
@@ -202,7 +202,7 @@ Pushing a tag such as `v1.1.0` runs [Release APK](.github/workflows/release.yml)
 - Windows desktop build may require additional local toolchain support for some plugins.
 - Web launch currently needs further database/storage adaptation.
 - Safety Circles are local/private today and are not yet a live public community network.
-- Live location texts run while the app process is alive. If Android stops the app mid-trip, the native alarm still escalates a missed arrival, but periodic location texts pause until the app is reopened.
+- Live location texts run while the app process is alive. If Android stops the app mid-trip, the native alarm still texts your circle on a missed arrival, but periodic location texts pause until the app is reopened.
 - Alerts go out as SMS, so they need SMS permission and a SIM with balance; there is no internet fallback yet.
 - True offline nearby community alerting is still a future enhancement.
 
@@ -230,4 +230,4 @@ Rendered from the app itself (`flutter test screenshot_test --update-goldens`) w
 
 ## Author
 
-Add your name, college, and GitHub profile here.
+Built by SAMI ([@Quantum1663](https://github.com/Quantum1663)).
