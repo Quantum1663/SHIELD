@@ -4,23 +4,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shield_app/features/sos/data/safety_repository.dart';
 import 'package:shield_app/features/sos/domain/incident_log.dart';
 import 'package:shield_app/features/sos/domain/journey_plan.dart';
+import 'package:shield_app/features/sos/domain/safety_circle.dart';
 import 'package:shield_app/features/sos/domain/safety_settings.dart';
 import 'package:shield_app/features/sos/domain/trusted_contact.dart';
+import 'package:shield_app/services/alert_gateway.dart';
 
 /// In-memory stand-in for [SafetyRepository] so tests never touch SQLite.
 class InMemorySafetyRepository extends SafetyRepository {
   InMemorySafetyRepository({
     List<TrustedContact> contacts = const [],
     List<IncidentLog> incidents = const [],
+    List<SafetyCircle> circles = const [],
     SafetySettings? settings,
     this.checkInDeadline,
     this.journey,
   })  : contacts = [...contacts],
         incidents = [...incidents],
+        circles = [...circles],
         settings = settings ?? SafetySettings.defaults();
 
   final List<TrustedContact> contacts;
   final List<IncidentLog> incidents;
+  final List<SafetyCircle> circles;
   SafetySettings settings;
   DateTime? checkInDeadline;
   JourneyPlan? journey;
@@ -48,6 +53,32 @@ class InMemorySafetyRepository extends SafetyRepository {
   @override
   Future<void> deleteContact(int id) async {
     contacts.removeWhere((item) => item.id == id);
+    for (var i = 0; i < circles.length; i++) {
+      circles[i] = circles[i].copyWith(
+        memberContactIds:
+            circles[i].memberContactIds.where((m) => m != id).toList(),
+      );
+    }
+  }
+
+  @override
+  Future<List<SafetyCircle>> getCircles() async => [...circles];
+
+  @override
+  Future<SafetyCircle> saveCircle(SafetyCircle circle) async {
+    final saved = circle.id == null ? circle.copyWith(id: _nextId++) : circle;
+    final index = circles.indexWhere((item) => item.id == saved.id);
+    if (index >= 0) {
+      circles[index] = saved;
+    } else {
+      circles.add(saved);
+    }
+    return saved;
+  }
+
+  @override
+  Future<void> deleteCircle(int id) async {
+    circles.removeWhere((item) => item.id == id);
   }
 
   @override
@@ -89,10 +120,51 @@ class InMemorySafetyRepository extends SafetyRepository {
   Future<void> deleteAllSafetyData() async {
     contacts.clear();
     incidents.clear();
+    circles.clear();
     settings = SafetySettings.defaults();
     checkInDeadline = null;
     journey = null;
   }
+}
+
+/// Records texts and calls instead of sending them.
+class FakeAlertGateway extends AlertGateway {
+  FakeAlertGateway({
+    this.canSendSms = true,
+    this.failingNumbers = const {},
+    this.callFails = false,
+  });
+
+  @override
+  final bool canSendSms;
+  final Set<String> failingNumbers;
+  final bool callFails;
+
+  final List<({String number, String message})> sentSms = [];
+  final List<String> calls = [];
+  String location = 'Maps: https://maps.google.com/?q=19.07,72.87';
+
+  @override
+  Future<void> sendSms({
+    required String number,
+    required String message,
+  }) async {
+    if (failingNumbers.contains(number)) {
+      throw Exception('SMS failed');
+    }
+    sentSms.add((number: number, message: message));
+  }
+
+  @override
+  Future<void> placeCall(String number) async {
+    if (callFails) {
+      throw Exception('Call failed');
+    }
+    calls.add(number);
+  }
+
+  @override
+  Future<String> resolveLocationText() async => location;
 }
 
 /// Answers the app's Android platform channels so tests run on the host VM.

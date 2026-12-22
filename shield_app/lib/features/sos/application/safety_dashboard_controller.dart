@@ -2,14 +2,13 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/permissions/location_permission.dart';
-import '../../../services/call_service.dart';
-import '../../../services/location_service.dart';
+import '../../../services/alert_gateway.dart';
 import '../../../services/shortcut_service.dart';
-import '../../../services/sms_service.dart';
 import '../data/safety_repository.dart';
+import '../domain/alert_routing.dart';
 import '../domain/incident_log.dart';
 import '../domain/journey_plan.dart';
+import '../domain/safety_circle.dart';
 import '../domain/safety_settings.dart';
 import '../domain/trusted_contact.dart';
 import 'safety_dashboard_state.dart';
@@ -18,19 +17,37 @@ final safetyRepositoryProvider = Provider<SafetyRepository>((ref) {
   return SafetyRepository();
 });
 
-final safetyDashboardProvider = StateNotifierProvider<
-    SafetyDashboardController, AsyncValue<SafetyDashboardState>>((ref) {
-  final repository = ref.watch(safetyRepositoryProvider);
-  return SafetyDashboardController(repository)..load();
+final alertGatewayProvider = Provider<AlertGateway>((ref) {
+  return const DeviceAlertGateway();
 });
+
+final safetyDashboardProvider = StateNotifierProvider<SafetyDashboardController,
+    AsyncValue<SafetyDashboardState>>((ref) {
+  final repository = ref.watch(safetyRepositoryProvider);
+  final gateway = ref.watch(alertGatewayProvider);
+  return SafetyDashboardController(repository, gateway: gateway)..load();
+});
+
+/// What a circle dry run would have sent, without sending anything.
+class DryRunResult {
+  const DryRunResult({required this.audience, required this.message});
+
+  final AlertAudience audience;
+  final String message;
+}
 
 class SafetyDashboardController
     extends StateNotifier<AsyncValue<SafetyDashboardState>> {
-  SafetyDashboardController(this._repository)
-      : super(AsyncValue.data(SafetyDashboardState.initial()));
+  SafetyDashboardController(
+    this._repository, {
+    AlertGateway gateway = const DeviceAlertGateway(),
+  })  : _gateway = gateway,
+        super(AsyncValue.data(SafetyDashboardState.initial()));
 
   final SafetyRepository _repository;
+  final AlertGateway _gateway;
   Timer? _checkInTimer;
+  Timer? _liveLocationTimer;
 
   SafetyDashboardState get _current =>
       state.value ?? SafetyDashboardState.initial();
@@ -43,8 +60,10 @@ class SafetyDashboardController
       final settings = await _repository.getSettings();
       final checkInDeadline = await _repository.getActiveCheckInDeadline();
       final activeJourney = await _repository.getActiveJourney();
+      final circles = await _repository.getCircles();
       state = AsyncValue.data(
         SafetyDashboardState(
+          circles: circles,
           contacts: contacts,
           incidents: incidents,
           settings: settings,
@@ -115,9 +134,17 @@ class SafetyDashboardController
   Future<void> removeContact(int id) async {
     await _repository.deleteContact(id);
     final contacts = _current.contacts.where((item) => item.id != id).toList();
+    final circles = [
+      for (final circle in _current.circles)
+        circle.copyWith(
+          memberContactIds:
+              circle.memberContactIds.where((member) => member != id).toList(),
+        ),
+    ];
     _setState(
       _current.copyWith(
         contacts: contacts,
+        circles: circles,
         statusMessage: 'Trusted contact removed.',
       ),
     );
@@ -131,7 +158,116 @@ class SafetyDashboardController
         statusMessage: 'Safety preferences updated.',
       ),
     );
+    if (_current.checkInDeadline != null) {
+      _scheduleLiveLocationUpdates();
+    }
   }
+
+  // ---------------------------------------------------------------------------
+  // Safety Circles
+  // ---------------------------------------------------------------------------
+
+  Future<void> saveCircle({
+    int? id,
+    required String name,
+    required List<int> memberContactIds,
+    required bool useForFullPanic,
+    required bool useForAlertFamily,
+    required bool useForJourneyUpdates,
+  }) async {
+    if (name.trim().isEmpty) {
+      _setState(_current.copyWith(statusMessage: 'Give the circle a name.'));
+      return;
+    }
+    if (memberContactIds.isEmpty) {
+      _setState(
+        _current.copyWith(
+          statusMessage: 'Pick at least one trusted contact for the circle.',
+        ),
+      );
+      return;
+    }
+
+    final saved = await _repository.saveCircle(
+      SafetyCircle(
+        id: id,
+        name: name.trim(),
+        memberContactIds: memberContactIds.toSet().toList(),
+        useForFullPanic: useForFullPanic,
+        useForAlertFamily: useForAlertFamily,
+        useForJourneyUpdates: useForJourneyUpdates,
+      ),
+    );
+    final circles = [..._current.circles];
+    final index = circles.indexWhere((circle) => circle.id == saved.id);
+    if (index >= 0) {
+      circles[index] = saved;
+    } else {
+      circles.add(saved);
+    }
+    _setState(
+      _current.copyWith(
+        circles: circles,
+        statusMessage: '${saved.name} circle saved.',
+      ),
+    );
+  }
+
+  Future<void> deleteCircle(int id) async {
+    await _repository.deleteCircle(id);
+    _setState(
+      _current.copyWith(
+        circles: _current.circles.where((circle) => circle.id != id).toList(),
+        statusMessage: 'Circle removed.',
+      ),
+    );
+  }
+
+  /// Who would receive an alert of [kind] right now.
+  AlertAudience audienceFor(AlertKind kind) {
+    return resolveAudience(
+      kind: kind,
+      contacts: _current.contacts,
+      circles: _current.circles,
+    );
+  }
+
+  /// Builds the exact alert for [kind] and records a dry-run entry in the
+  /// history, but sends no SMS and places no call.
+  Future<DryRunResult> dryRun(AlertKind kind) async {
+    final audience = audienceFor(kind);
+    final message = kind == AlertKind.journeyUpdate
+        ? _buildLiveLocationMessage(
+            locationText: '[Your location is added when sent]',
+            timestamp: DateTime.now(),
+          )
+        : _buildEmergencyMessage(
+            prefix: '[DRY RUN] ${_messagePrefixFor(kind)}',
+            locationText: '[Your location is added when sent]',
+            timestamp: DateTime.now(),
+            journey: _current.activeJourney,
+          );
+
+    final names = audience.recipients.map((contact) => contact.name).join(', ');
+    await _recordIncident(
+      mode: 'Dry Run',
+      summary: audience.isEmpty
+          ? '${kind.label} rehearsal: nobody would be alerted. Add contacts first.'
+          : '${kind.label} rehearsal: would alert $names. Nothing was sent.',
+    );
+    _setState(
+      _current.copyWith(
+        statusMessage: '${kind.label} dry run finished. No messages were sent.',
+      ),
+    );
+    return DryRunResult(audience: audience, message: message);
+  }
+
+  String _messagePrefixFor(AlertKind kind) => switch (kind) {
+        AlertKind.fullPanic => 'FULL PANIC ALERT',
+        AlertKind.alertFamily => 'SILENT SOS',
+        AlertKind.journeyUpdate => 'LIVE TRIP UPDATE',
+      };
 
   Future<void> clearIncidentHistory() async {
     await _repository.clearIncidentHistory();
@@ -145,6 +281,7 @@ class SafetyDashboardController
 
   Future<void> deleteAllSafetyData() async {
     _checkInTimer?.cancel();
+    _liveLocationTimer?.cancel();
     await ShortcutService.cancelCheckInAlarm();
     await _repository.deleteAllSafetyData();
     _setState(
@@ -155,7 +292,7 @@ class SafetyDashboardController
   }
 
   Future<void> triggerSilentSos() async {
-    if (!SmsService.supportsSilentSend) {
+    if (!_gateway.canSendSms) {
       _setState(
         _current.copyWith(
           statusMessage:
@@ -167,6 +304,7 @@ class SafetyDashboardController
 
     await _triggerEmergency(
       mode: SafetyMode.silent,
+      kind: AlertKind.alertFamily,
       summary: 'Alert Family sent to your trusted circle.',
       messagePrefix: 'SILENT SOS',
       shouldCallEmergency: false,
@@ -176,6 +314,7 @@ class SafetyDashboardController
   Future<void> triggerFullPanic() async {
     await _triggerEmergency(
       mode: SafetyMode.fullPanic,
+      kind: AlertKind.fullPanic,
       summary: 'Full panic activated with emergency escalation.',
       messagePrefix: 'FULL PANIC ALERT',
       shouldCallEmergency: true,
@@ -188,7 +327,7 @@ class SafetyDashboardController
       activeMode: SafetyMode.fullPanic,
       statusMessage: 'Calling $number...',
       action: () async {
-        await CallService.callEmergency(number);
+        await _gateway.placeCall(number);
         await _recordIncident(
           mode: 'Emergency Call',
           summary: 'Placed call to $number.',
@@ -209,7 +348,7 @@ class SafetyDashboardController
       activeMode: SafetyMode.silent,
       statusMessage: 'Calling women helpline...',
       action: () async {
-        await CallService.callEmergency(number);
+        await _gateway.placeCall(number);
         await _recordIncident(
           mode: 'Women Helpline',
           summary: 'Placed call to $number.',
@@ -232,8 +371,7 @@ class SafetyDashboardController
     if (_current.contacts.isEmpty) {
       _setState(
         _current.copyWith(
-          statusMessage:
-              'Add a trusted contact before using Get Home Safe.',
+          statusMessage: 'Add a trusted contact before using Get Home Safe.',
         ),
       );
       return;
@@ -252,6 +390,7 @@ class SafetyDashboardController
         activeMode: SafetyMode.checkIn,
         checkInDeadline: deadline,
         activeJourney: resolvedJourney,
+        clearLastLiveUpdate: true,
         statusMessage: _buildCheckInStatus(
           deadline: deadline,
           durationMinutes: durationMinutes,
@@ -259,6 +398,7 @@ class SafetyDashboardController
         ),
       ),
     );
+    _scheduleLiveLocationUpdates();
   }
 
   void cancelCheckIn() {
@@ -300,7 +440,8 @@ class SafetyDashboardController
         activeMode: SafetyMode.checkIn,
         checkInDeadline: newDeadline,
         activeJourney: updatedJourney,
-        statusMessage: 'Running late. Get Home Safe extended by $extraMinutes minutes.',
+        statusMessage:
+            'Running late. Get Home Safe extended by $extraMinutes minutes.',
       ),
     );
   }
@@ -344,7 +485,7 @@ class SafetyDashboardController
     required String updateLabel,
     String? note,
   }) async {
-    if (!SmsService.supportsSilentSend) {
+    if (!_gateway.canSendSms) {
       _setState(
         _current.copyWith(
           statusMessage:
@@ -354,7 +495,7 @@ class SafetyDashboardController
       return;
     }
 
-    final contacts = _current.contacts;
+    final contacts = audienceFor(AlertKind.journeyUpdate).recipients;
     if (contacts.isEmpty) {
       _setState(
         _current.copyWith(
@@ -383,7 +524,7 @@ class SafetyDashboardController
 
       for (final contact in contacts) {
         try {
-          await SmsService.sendSOS(number: contact.phone, message: message);
+          await _gateway.sendSms(number: contact.phone, message: message);
           deliveredContactCount++;
         } catch (_) {
           deliveryFailures.add(contact.name);
@@ -435,6 +576,7 @@ class SafetyDashboardController
     String statusMessage = 'Get Home Safe cancelled.',
   }) async {
     _checkInTimer?.cancel();
+    _liveLocationTimer?.cancel();
     await _repository.saveActiveCheckInDeadline(null);
     await _repository.saveActiveJourney(null);
     await ShortcutService.cancelCheckInAlarm();
@@ -453,6 +595,7 @@ class SafetyDashboardController
     final activeJourney = await _repository.getActiveJourney();
     if (deadline == null) {
       _checkInTimer?.cancel();
+      _liveLocationTimer?.cancel();
       if (_current.checkInDeadline != null ||
           _current.activeMode == SafetyMode.checkIn) {
         _setState(
@@ -487,6 +630,7 @@ class SafetyDashboardController
         ),
       );
     }
+    _scheduleLiveLocationUpdates();
   }
 
   Future<void> handleExpiredCheckIn() async {
@@ -501,6 +645,7 @@ class SafetyDashboardController
     }
 
     _checkInTimer?.cancel();
+    _liveLocationTimer?.cancel();
     await _repository.saveActiveCheckInDeadline(null);
     await _repository.saveActiveJourney(null);
     await ShortcutService.cancelCheckInAlarm();
@@ -520,6 +665,7 @@ class SafetyDashboardController
 
     await _triggerEmergency(
       mode: SafetyMode.checkIn,
+      kind: AlertKind.alertFamily,
       summary: 'Get Home Safe expired and escalated to Alert Family.',
       messagePrefix: 'MISSED CHECK-IN ALERT',
       shouldCallEmergency: false,
@@ -528,6 +674,7 @@ class SafetyDashboardController
 
   Future<void> _triggerEmergency({
     required SafetyMode mode,
+    required AlertKind kind,
     required String summary,
     required String messagePrefix,
     required bool shouldCallEmergency,
@@ -541,9 +688,11 @@ class SafetyDashboardController
           await _repository.saveActiveJourney(null);
           await ShortcutService.cancelCheckInAlarm();
           _checkInTimer?.cancel();
+          _liveLocationTimer?.cancel();
         }
-        final locationText = await _resolveLocationText();
-        final contacts = _current.contacts;
+        final locationText = await _gateway.resolveLocationText();
+        final audience = audienceFor(kind);
+        final contacts = audience.recipients;
         if (contacts.isEmpty && !shouldCallEmergency) {
           throw Exception('Trusted contacts are required for this flow.');
         }
@@ -561,7 +710,7 @@ class SafetyDashboardController
 
         for (final contact in contacts) {
           try {
-            await SmsService.sendSOS(number: contact.phone, message: message);
+            await _gateway.sendSms(number: contact.phone, message: message);
             deliveredContactCount++;
           } catch (_) {
             deliveryFailures.add(contact.name);
@@ -570,7 +719,7 @@ class SafetyDashboardController
 
         if (shouldCallEmergency) {
           try {
-            await CallService.callEmergency(_current.settings.primaryEmergencyNumber);
+            await _gateway.placeCall(_current.settings.primaryEmergencyNumber);
             emergencyCallPlaced = true;
           } catch (_) {
             emergencyCallFailed = true;
@@ -593,7 +742,7 @@ class SafetyDashboardController
         );
 
         final settings = _current.settings;
-        final primaryContact = _findPrimaryContact(contacts);
+        final primaryContact = audience.firstCaller;
         final prompt = shouldCallEmergency
             ? settings.autoCallPrimaryContact && primaryContact != null
                 ? 'If you can speak safely after 112, call ${primaryContact.name}.'
@@ -635,19 +784,92 @@ class SafetyDashboardController
     });
   }
 
-  Future<String> _resolveLocationText() async {
-    final permissionGranted = await LocationPermission.request();
-    if (!permissionGranted) {
-      return 'Location permission denied. Last known location unavailable.';
-    }
+  // ---------------------------------------------------------------------------
+  // Live location during Get Home Safe
+  // ---------------------------------------------------------------------------
 
-    final position = await LocationService.getCurrentLocation();
-    if (position == null) {
-      return 'Location unavailable at the moment.';
+  /// (Re)starts the repeating live-location timer for the active check-in.
+  /// Runs while the app process is alive; the native alarm still covers a
+  /// missed arrival if Android stops the app.
+  void _scheduleLiveLocationUpdates() {
+    _liveLocationTimer?.cancel();
+    final minutes = _current.settings.liveLocationMinutes;
+    if (minutes <= 0 || _current.checkInDeadline == null) {
+      return;
     }
-
-    return LocationService.formatLocation(position);
+    _liveLocationTimer = Timer.periodic(Duration(minutes: minutes), (_) {
+      unawaited(sendLiveLocationUpdate());
+    });
   }
+
+  /// Texts the current location and ETA to the journey circle.
+  Future<void> sendLiveLocationUpdate() async {
+    if (_current.checkInDeadline == null || !_gateway.canSendSms) {
+      return;
+    }
+    final recipients = audienceFor(AlertKind.journeyUpdate).recipients;
+    if (recipients.isEmpty) {
+      return;
+    }
+
+    final timestamp = DateTime.now();
+    final locationText = await _gateway.resolveLocationText();
+    final message = _buildLiveLocationMessage(
+      locationText: locationText,
+      timestamp: timestamp,
+    );
+
+    var delivered = 0;
+    for (final contact in recipients) {
+      try {
+        await _gateway.sendSms(number: contact.phone, message: message);
+        delivered++;
+      } catch (_) {
+        // Keep going: one failed number shouldn't stop the others.
+      }
+    }
+
+    if (delivered == 0) {
+      _setState(
+        _current.copyWith(
+          statusMessage:
+              'Live location update could not be sent. Check SMS permission.',
+        ),
+      );
+      return;
+    }
+
+    await _recordIncident(
+      mode: 'Live Location',
+      summary: delivered == 1
+          ? 'Live location shared with 1 contact.'
+          : 'Live location shared with $delivered contacts.',
+      locationText: locationText,
+    );
+    _setState(_current.copyWith(lastLiveUpdateAt: timestamp));
+  }
+
+  String _buildLiveLocationMessage({
+    required String locationText,
+    required DateTime timestamp,
+  }) {
+    final journeyBlock = _buildJourneyMessageBlock(_current.activeJourney);
+    final deadline = _current.checkInDeadline;
+    final eta = deadline == null || journeyBlock.isNotEmpty
+        ? ''
+        : 'Expected arrival: ${_formatClock(deadline)}\n';
+    return 'LIVE TRIP UPDATE\n'
+        'Sharing my location while I travel.\n'
+        'Time: ${_formatClock(timestamp)}\n'
+        '$journeyBlock'
+        '$eta'
+        '$locationText\n'
+        'No action needed unless I miss my arrival time or stop responding.';
+  }
+
+  String _formatClock(DateTime value) =>
+      '${value.hour.toString().padLeft(2, '0')}:'
+      '${value.minute.toString().padLeft(2, '0')}';
 
   String _buildEmergencyMessage({
     required String prefix,
@@ -655,8 +877,7 @@ class SafetyDashboardController
     required DateTime timestamp,
     JourneyPlan? journey,
   }) {
-    final localTimestamp =
-        '${timestamp.day.toString().padLeft(2, '0')}/'
+    final localTimestamp = '${timestamp.day.toString().padLeft(2, '0')}/'
         '${timestamp.month.toString().padLeft(2, '0')}/'
         '${timestamp.year} '
         '${timestamp.hour.toString().padLeft(2, '0')}:'
@@ -678,16 +899,14 @@ class SafetyDashboardController
     String? note,
   }) async {
     final timestamp = DateTime.now();
-    final localTimestamp =
-        '${timestamp.day.toString().padLeft(2, '0')}/'
+    final localTimestamp = '${timestamp.day.toString().padLeft(2, '0')}/'
         '${timestamp.month.toString().padLeft(2, '0')}/'
         '${timestamp.year} '
         '${timestamp.hour.toString().padLeft(2, '0')}:'
         '${timestamp.minute.toString().padLeft(2, '0')}';
-    final locationText = await _resolveLocationText();
-    final noteBlock = note == null || note.trim().isEmpty
-        ? ''
-        : 'Note: ${note.trim()}\n';
+    final locationText = await _gateway.resolveLocationText();
+    final noteBlock =
+        note == null || note.trim().isEmpty ? '' : 'Note: ${note.trim()}\n';
     final guidance = _buildJourneyUpdateGuidance(updateLabel);
     return 'TRUSTED CIRCLE UPDATE\n'
         '$updateLabel\n'
@@ -849,15 +1068,6 @@ class SafetyDashboardController
     _setState(_current.copyWith(incidents: incidents));
   }
 
-  TrustedContact? _findPrimaryContact(List<TrustedContact> contacts) {
-    for (final contact in contacts) {
-      if (contact.prefersCall) {
-        return contact;
-      }
-    }
-    return contacts.isNotEmpty ? contacts.first : null;
-  }
-
   Future<void> _withAction({
     required SafetyMode activeMode,
     required String statusMessage,
@@ -900,6 +1110,7 @@ class SafetyDashboardController
   @override
   void dispose() {
     _checkInTimer?.cancel();
+    _liveLocationTimer?.cancel();
     super.dispose();
   }
 }

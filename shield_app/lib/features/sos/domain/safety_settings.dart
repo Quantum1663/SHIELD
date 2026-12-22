@@ -8,6 +8,7 @@ class SafetySettings {
     required this.checkInMinutes,
     required this.appLockEnabled,
     required this.stealthNotificationsEnabled,
+    this.liveLocationMinutes = 0,
   });
 
   final String primaryEmergencyNumber;
@@ -19,6 +20,10 @@ class SafetySettings {
   final bool appLockEnabled;
   final bool stealthNotificationsEnabled;
 
+  /// How often Get Home Safe texts your location to the journey circle.
+  /// 0 turns live location updates off.
+  final int liveLocationMinutes;
+
   factory SafetySettings.defaults() {
     return const SafetySettings(
       primaryEmergencyNumber: '112',
@@ -29,6 +34,7 @@ class SafetySettings {
       checkInMinutes: 30,
       appLockEnabled: false,
       stealthNotificationsEnabled: false,
+      liveLocationMinutes: 0,
     );
   }
 
@@ -41,6 +47,7 @@ class SafetySettings {
     int? checkInMinutes,
     bool? appLockEnabled,
     bool? stealthNotificationsEnabled,
+    int? liveLocationMinutes,
   }) {
     return SafetySettings(
       primaryEmergencyNumber:
@@ -55,6 +62,7 @@ class SafetySettings {
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
       stealthNotificationsEnabled:
           stealthNotificationsEnabled ?? this.stealthNotificationsEnabled,
+      liveLocationMinutes: liveLocationMinutes ?? this.liveLocationMinutes,
     );
   }
 
@@ -68,6 +76,7 @@ class SafetySettings {
       'checkInMinutes': checkInMinutes.toString(),
       'appLockEnabled': appLockEnabled.toString(),
       'stealthNotificationsEnabled': stealthNotificationsEnabled.toString(),
+      'liveLocationMinutes': liveLocationMinutes.toString(),
     };
   }
 
@@ -81,22 +90,22 @@ class SafetySettings {
       disguiseModeEnabled: values['disguiseModeEnabled'] == null
           ? defaults.disguiseModeEnabled
           : values['disguiseModeEnabled'] == 'true',
-      autoCallPrimaryContact:
-          values['autoCallPrimaryContact'] == null
-              ? defaults.autoCallPrimaryContact
-              : values['autoCallPrimaryContact'] == 'true',
-      sendWomenHelplinePrompt:
-          values['sendWomenHelplinePrompt'] == null
-              ? defaults.sendWomenHelplinePrompt
-              : values['sendWomenHelplinePrompt'] == 'true',
-      checkInMinutes:
-          int.tryParse(values['checkInMinutes'] ?? '') ?? defaults.checkInMinutes,
+      autoCallPrimaryContact: values['autoCallPrimaryContact'] == null
+          ? defaults.autoCallPrimaryContact
+          : values['autoCallPrimaryContact'] == 'true',
+      sendWomenHelplinePrompt: values['sendWomenHelplinePrompt'] == null
+          ? defaults.sendWomenHelplinePrompt
+          : values['sendWomenHelplinePrompt'] == 'true',
+      checkInMinutes: int.tryParse(values['checkInMinutes'] ?? '') ??
+          defaults.checkInMinutes,
       appLockEnabled: values['appLockEnabled'] == null
           ? defaults.appLockEnabled
           : values['appLockEnabled'] == 'true',
       stealthNotificationsEnabled: values['stealthNotificationsEnabled'] == null
           ? defaults.stealthNotificationsEnabled
           : values['stealthNotificationsEnabled'] == 'true',
+      liveLocationMinutes: int.tryParse(values['liveLocationMinutes'] ?? '') ??
+          defaults.liveLocationMinutes,
     );
   }
 }
