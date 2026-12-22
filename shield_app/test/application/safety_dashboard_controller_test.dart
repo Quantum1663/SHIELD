@@ -462,4 +462,24 @@ void main() {
       });
     });
   });
+
+  group('missed check-in claimed by the native alarm', () {
+    test('does not text the circle a second time', () async {
+      await createController(
+        InMemorySafetyRepository(
+          contacts: [_asha],
+          checkInDeadline: DateTime.now().add(const Duration(minutes: 5)),
+        ),
+      );
+      expect(current().activeMode, SafetyMode.checkIn);
+
+      // The alarm receiver deleted the deadline and logged its own incident.
+      repository.checkInDeadline = null;
+      await controller.handleExpiredCheckIn();
+
+      expect(gateway.sentSms, isEmpty);
+      expect(current().activeMode, SafetyMode.idle);
+      expect(current().checkInDeadline, isNull);
+    });
+  });
 }

@@ -598,11 +598,15 @@ class SafetyDashboardController
       _liveLocationTimer?.cancel();
       if (_current.checkInDeadline != null ||
           _current.activeMode == SafetyMode.checkIn) {
+        // Cleared outside the app (the native alarm may have escalated), so
+        // pick up anything it logged.
+        final incidents = await _repository.getIncidents();
         _setState(
           _current.copyWith(
             activeMode: SafetyMode.idle,
             clearCheckIn: true,
             clearActiveJourney: true,
+            incidents: incidents,
           ),
         );
       }
@@ -636,6 +640,7 @@ class SafetyDashboardController
   Future<void> handleExpiredCheckIn() async {
     final deadline = await _repository.getActiveCheckInDeadline();
     if (deadline == null) {
+      await syncCheckInState();
       return;
     }
 
@@ -646,9 +651,26 @@ class SafetyDashboardController
 
     _checkInTimer?.cancel();
     _liveLocationTimer?.cancel();
-    await _repository.saveActiveCheckInDeadline(null);
+    final claimed = await _repository.claimActiveCheckIn();
     await _repository.saveActiveJourney(null);
     await ShortcutService.cancelCheckInAlarm();
+
+    if (!claimed) {
+      // The native alarm already escalated while the app was in the
+      // background; just show what it recorded.
+      final incidents = await _repository.getIncidents();
+      _setState(
+        _current.copyWith(
+          activeMode: SafetyMode.idle,
+          clearCheckIn: true,
+          clearActiveJourney: true,
+          incidents: incidents,
+          statusMessage:
+              'Get Home Safe expired and SHIELD already alerted your circle.',
+        ),
+      );
+      return;
+    }
 
     if (_current.contacts.isEmpty) {
       _setState(

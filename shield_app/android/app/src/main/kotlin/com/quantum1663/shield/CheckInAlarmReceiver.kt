@@ -16,6 +16,17 @@ class CheckInAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         ensureNotificationChannel(context)
 
+        // Text the circle straight away, even if Flutter isn't running.
+        val result = try {
+            MissedCheckInEscalator.escalate(context)
+        } catch (_: Exception) {
+            MissedCheckInEscalator.Result.NeedsApp
+        }
+        if (result is MissedCheckInEscalator.Result.NotActive) {
+            return
+        }
+        val sent = result as? MissedCheckInEscalator.Result.Sent
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
                 context,
@@ -33,10 +44,20 @@ class CheckInAlarmReceiver : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, checkInChannelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Get Home Safe expired")
-            .setContentText("Tap to reopen SHIELD and alert your trusted circle if you are not safe.")
+            .setContentText(
+                if (sent != null && sent.delivered > 0) {
+                    "SHIELD alerted ${sent.delivered} trusted contact(s). Tap to open."
+                } else {
+                    "Tap to reopen SHIELD and alert your trusted circle if you are not safe."
+                }
+            )
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    "Your Get Home Safe timer has expired. Tap to reopen SHIELD and continue with Alert Family if you still need help."
+                    if (sent != null && sent.delivered > 0) {
+                        "Your Get Home Safe timer expired, so SHIELD texted your Alert Family circle with your trip details and last known location. Open SHIELD to call them or mark yourself safe."
+                    } else {
+                        "Your Get Home Safe timer has expired. Tap to reopen SHIELD and continue with Alert Family if you still need help."
+                    }
                 )
             )
             .setCategory(NotificationCompat.CATEGORY_ALARM)

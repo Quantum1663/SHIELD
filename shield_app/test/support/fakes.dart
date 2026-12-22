@@ -104,6 +104,13 @@ class InMemorySafetyRepository extends SafetyRepository {
   Future<DateTime?> getActiveCheckInDeadline() async => checkInDeadline;
 
   @override
+  Future<bool> claimActiveCheckIn() async {
+    final hadDeadline = checkInDeadline != null;
+    checkInDeadline = null;
+    return hadDeadline;
+  }
+
+  @override
   Future<void> saveActiveCheckInDeadline(DateTime? deadline) async {
     checkInDeadline = deadline;
   }

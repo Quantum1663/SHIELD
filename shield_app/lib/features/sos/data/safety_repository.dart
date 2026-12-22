@@ -110,6 +110,20 @@ class SafetyRepository {
     return DateTime.tryParse(maps.first['value'] as String);
   }
 
+  /// Atomically takes ownership of an active check-in by deleting its
+  /// deadline. Returns false if it was already gone, for example because the
+  /// native alarm receiver escalated while the app was in the background.
+  /// Exactly one of the two sides gets `true`, so the circle is alerted once.
+  Future<bool> claimActiveCheckIn() async {
+    final db = await _database.database;
+    final deleted = await db.delete(
+      'app_settings',
+      where: 'key = ?',
+      whereArgs: [_activeCheckInDeadlineKey],
+    );
+    return deleted > 0;
+  }
+
   Future<void> saveActiveCheckInDeadline(DateTime? deadline) async {
     final db = await _database.database;
     if (deadline == null) {
