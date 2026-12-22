@@ -1,15 +1,13 @@
 # Screenshots
 
-Drop app screenshots here using these file names so the main README picks them up:
+These images are rendered from the real widgets with demo data by
+`shield_app/screenshot_test/app_screenshots_test.dart`. After a UI change,
+regenerate them from `shield_app/`:
 
-| File | Screen |
-| --- | --- |
-| `safety.png` | Safety tab (Central Safety Button, Full Panic, Alert Family) |
-| `prepare.png` | Prepare tab (shortcuts, message previews, privacy settings) |
-| `circles.png` | Safety Circles |
-| `contacts.png` | Trusted contacts |
-| `history.png` | Incident history |
-| `responder-overview.png` | Responder overview |
-| `dry-run.png` | Circle dry-run preview |
+```bash
+flutter test screenshot_test --update-goldens
+```
 
-Tips: capture on an Android phone or emulator in portrait, use demo contacts only, and keep each image under about 500 KB (for example 540 px wide).
+The test runs at 1080 x 2340 (a typical Android phone at 3x) and loads the
+Roboto and Material Icons fonts that ship with the Flutter SDK, so text and
+icons look as they do on a device.
