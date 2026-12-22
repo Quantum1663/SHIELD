@@ -1,4 +1,4 @@
-package com.example.shield_app
+package com.quantum1663.shield
 
 import android.content.Intent
 import android.content.Context

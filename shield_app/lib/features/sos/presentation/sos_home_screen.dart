@@ -5,10 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../application/safety_dashboard_controller.dart';
 import '../application/safety_dashboard_state.dart';
+import '../domain/alert_routing.dart';
 import '../domain/journey_plan.dart';
+import '../domain/safety_circle.dart';
 import '../domain/trusted_contact.dart';
 import '../../../services/app_lock_service.dart';
 import '../../../services/shortcut_service.dart';
+
+part 'circles_tab.dart';
 
 class SosHomeScreen extends ConsumerStatefulWidget {
   const SosHomeScreen({super.key});
@@ -328,7 +332,7 @@ class _SosHomeScreenState extends ConsumerState<SosHomeScreen>
         }
 
         return DefaultTabController(
-          length: 4,
+          length: 5,
           child: Scaffold(
             backgroundColor: const Color(0xFF08090D),
             appBar: AppBar(
@@ -356,9 +360,12 @@ class _SosHomeScreenState extends ConsumerState<SosHomeScreen>
                 tabs: [
                   Tab(text: disguiseActive ? 'Home' : 'Safety'),
                   Tab(text: disguiseActive ? 'Setup' : 'Prepare'),
+                  Tab(text: disguiseActive ? 'Groups' : 'Circles'),
                   Tab(text: disguiseActive ? 'People' : 'Contacts'),
                   Tab(text: disguiseActive ? 'Logs' : 'History'),
                 ],
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
               ),
             ),
             floatingActionButton: _QuickActionsFab(
@@ -398,6 +405,7 @@ class _SosHomeScreenState extends ConsumerState<SosHomeScreen>
                   onSecretTap: () => _registerDisguiseTap(state),
                   onSecretLongPress: () => _armSilentSos(state),
                 ),
+                _CirclesTab(state: state),
                 _ContactsTab(state: state),
                 _HistoryTab(state: state),
               ],
@@ -2264,6 +2272,17 @@ class _JourneyStatusCard extends ConsumerWidget {
             allowWrap: true,
           ),
         _ProgressLine(label: 'Expected arrival', value: eta),
+        _ProgressLine(
+          label: 'Live location',
+          value: state.settings.liveLocationMinutes == 0
+              ? 'Off'
+              : state.lastLiveUpdateAt == null
+                  ? 'Every ${state.settings.liveLocationMinutes} min'
+                  : 'Every ${state.settings.liveLocationMinutes} min · last sent '
+                      '${state.lastLiveUpdateAt!.hour.toString().padLeft(2, '0')}:'
+                      '${state.lastLiveUpdateAt!.minute.toString().padLeft(2, '0')}',
+          allowWrap: true,
+        ),
         const SizedBox(height: 12),
         Wrap(
           spacing: 12,
@@ -3012,6 +3031,8 @@ class _BottomSheetAction extends StatelessWidget {
   }
 }
 
+// Kept for the upcoming shortcut help entry point; not wired into the UI yet.
+// ignore: unused_element
 void _showShortcutCheatSheet(BuildContext context) {
   showModalBottomSheet<void>(
     context: context,
@@ -3644,10 +3665,12 @@ class _JourneyPlannerSheetState extends ConsumerState<_JourneyPlannerSheet> {
   late final TextEditingController _vehicleController;
   late final TextEditingController _routeController;
   late int _minutes;
+  late int _liveMinutes;
 
   @override
   void initState() {
     super.initState();
+    _liveMinutes = widget.state.settings.liveLocationMinutes;
     final journey = widget.state.activeJourney;
     _destinationController =
         TextEditingController(text: journey?.destination ?? '');
@@ -3745,11 +3768,52 @@ class _JourneyPlannerSheetState extends ConsumerState<_JourneyPlannerSheet> {
                   ),
               ],
             ),
+            const SizedBox(height: 16),
+            const Text(
+              'Share live location',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Texts your location and ETA to your journey circle while the trip is active.',
+              style: TextStyle(color: Colors.white60, height: 1.35),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final minutes in const [0, 5, 10, 15])
+                  ChoiceChip(
+                    label: Text(minutes == 0 ? 'Off' : 'Every $minutes min'),
+                    selected: _liveMinutes == minutes,
+                    onSelected: (selected) {
+                      if (selected) {
+                        setState(() {
+                          _liveMinutes = minutes;
+                        });
+                      }
+                    },
+                  ),
+              ],
+            ),
             const SizedBox(height: 18),
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: () {
+                onPressed: () async {
+                  final controller =
+                      ref.read(safetyDashboardProvider.notifier);
+                  if (_liveMinutes !=
+                      widget.state.settings.liveLocationMinutes) {
+                    await controller.updateSettings(
+                      widget.state.settings
+                          .copyWith(liveLocationMinutes: _liveMinutes),
+                    );
+                  }
                   final journey = JourneyPlan(
                     destination: _destinationController.text.trim(),
                     routeNote: _routeController.text.trim(),
@@ -3758,10 +3822,10 @@ class _JourneyPlannerSheetState extends ConsumerState<_JourneyPlannerSheet> {
                     expectedArrival:
                         DateTime.now().add(Duration(minutes: _minutes)),
                   );
-                  ref
-                      .read(safetyDashboardProvider.notifier)
-                      .startCheckIn(_minutes, journey);
-                  Navigator.of(context).pop();
+                  controller.startCheckIn(_minutes, journey);
+                  if (context.mounted) {
+                    Navigator.of(context).pop();
+                  }
                 },
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFF4CC9F0),

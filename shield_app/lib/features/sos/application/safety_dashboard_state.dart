@@ -1,5 +1,6 @@
 import '../domain/incident_log.dart';
 import '../domain/journey_plan.dart';
+import '../domain/safety_circle.dart';
 import '../domain/safety_settings.dart';
 import '../domain/trusted_contact.dart';
 
@@ -20,6 +21,8 @@ class SafetyDashboardState {
     required this.statusMessage,
     required this.checkInDeadline,
     required this.activeJourney,
+    this.circles = const [],
+    this.lastLiveUpdateAt,
   });
 
   final List<TrustedContact> contacts;
@@ -30,6 +33,10 @@ class SafetyDashboardState {
   final String? statusMessage;
   final DateTime? checkInDeadline;
   final JourneyPlan? activeJourney;
+  final List<SafetyCircle> circles;
+
+  /// When the last live location text went out during Get Home Safe.
+  final DateTime? lastLiveUpdateAt;
 
   factory SafetyDashboardState.initial() {
     return SafetyDashboardState(
@@ -56,6 +63,9 @@ class SafetyDashboardState {
     bool clearCheckIn = false,
     JourneyPlan? activeJourney,
     bool clearActiveJourney = false,
+    List<SafetyCircle>? circles,
+    DateTime? lastLiveUpdateAt,
+    bool clearLastLiveUpdate = false,
   }) {
     return SafetyDashboardState(
       contacts: contacts ?? this.contacts,
@@ -69,6 +79,10 @@ class SafetyDashboardState {
           clearCheckIn ? null : checkInDeadline ?? this.checkInDeadline,
       activeJourney:
           clearActiveJourney ? null : activeJourney ?? this.activeJourney,
+      circles: circles ?? this.circles,
+      lastLiveUpdateAt: clearLastLiveUpdate
+          ? null
+          : lastLiveUpdateAt ?? this.lastLiveUpdateAt,
     );
   }
 }

@@ -2,6 +2,7 @@ import '../../../core/storage/app_database.dart';
 import 'package:sqflite/sqflite.dart';
 import '../domain/incident_log.dart';
 import '../domain/journey_plan.dart';
+import '../domain/safety_circle.dart';
 import '../domain/safety_settings.dart';
 import '../domain/trusted_contact.dart';
 
@@ -109,6 +110,20 @@ class SafetyRepository {
     return DateTime.tryParse(maps.first['value'] as String);
   }
 
+  /// Atomically takes ownership of an active check-in by deleting its
+  /// deadline. Returns false if it was already gone, for example because the
+  /// native alarm receiver escalated while the app was in the background.
+  /// Exactly one of the two sides gets `true`, so the circle is alerted once.
+  Future<bool> claimActiveCheckIn() async {
+    final db = await _database.database;
+    final deleted = await db.delete(
+      'app_settings',
+      where: 'key = ?',
+      whereArgs: [_activeCheckInDeadlineKey],
+    );
+    return deleted > 0;
+  }
+
   Future<void> saveActiveCheckInDeadline(DateTime? deadline) async {
     final db = await _database.database;
     if (deadline == null) {
@@ -134,8 +149,7 @@ class SafetyRepository {
     final db = await _database.database;
     final maps = await db.query(
       'app_settings',
-      where:
-          'key IN (?, ?, ?, ?, ?)',
+      where: 'key IN (?, ?, ?, ?, ?)',
       whereArgs: [
         _journeyDestinationKey,
         _journeyRouteNoteKey,
@@ -211,9 +225,64 @@ class SafetyRepository {
   Future<void> deleteAllSafetyData() async {
     final db = await _database.database;
     final batch = db.batch();
+    batch.delete('circle_members');
+    batch.delete('safety_circles');
     batch.delete('trusted_contacts');
     batch.delete('incident_logs');
     batch.delete('app_settings');
     await batch.commit(noResult: true);
+  }
+
+  Future<List<SafetyCircle>> getCircles() async {
+    final db = await _database.database;
+    final circleRows = await db.query('safety_circles', orderBy: 'id ASC');
+    final memberRows = await db.query('circle_members');
+    final membersByCircle = <int, List<int>>{};
+    for (final row in memberRows) {
+      membersByCircle
+          .putIfAbsent(row['circle_id'] as int, () => [])
+          .add(row['contact_id'] as int);
+    }
+    return [
+      for (final row in circleRows)
+        SafetyCircle.fromMap(
+          row,
+          memberContactIds: membersByCircle[row['id'] as int] ?? const [],
+        ),
+    ];
+  }
+
+  Future<SafetyCircle> saveCircle(SafetyCircle circle) async {
+    final db = await _database.database;
+    return db.transaction((txn) async {
+      var id = circle.id;
+      if (id == null) {
+        id = await txn.insert('safety_circles', circle.toMap()..remove('id'));
+      } else {
+        await txn.update(
+          'safety_circles',
+          circle.toMap(),
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        await txn.delete(
+          'circle_members',
+          where: 'circle_id = ?',
+          whereArgs: [id],
+        );
+      }
+      for (final contactId in circle.memberContactIds.toSet()) {
+        await txn.insert('circle_members', {
+          'circle_id': id,
+          'contact_id': contactId,
+        });
+      }
+      return circle.copyWith(id: id);
+    });
+  }
+
+  Future<void> deleteCircle(int id) async {
+    final db = await _database.database;
+    await db.delete('safety_circles', where: 'id = ?', whereArgs: [id]);
   }
 }
